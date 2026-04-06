@@ -20,8 +20,12 @@ Use this skill for file-to-file ebook conversion workflows. Think in terms of so
 
 - Locate the `calibre-config.json` file in the workspace root
 - Read `calibreRoot` and `cliPathRel` from this config
-- **Validation**: If `calibre-config.json` is missing or contains invalid paths, invoke the `calibre-setup` skill to show a UI folder picker
-- Treat the CLI tools as relative to `calibreRoot` according to the config variables
+- **Validation**: If `calibre-config.json` is missing or contains invalid paths, first try deterministic recovery from the portable workspace layout or `calibre-config.json.bk`; invoke `calibre-setup` only if those recovery paths still fail
+- Prefer `cliPathRel` relative to `calibreRoot`, but allow it to be absolute when the binaries live outside the portable root
+- Reuse the shared bootstrap template from `calibre/SKILL.md` instead of rebuilding path-resolution logic ad hoc
+- If this skill was reached through the `calibre` router, reuse the router's validated environment and do not prompt for setup again in the same task
+- If the workspace already contains a valid portable Calibre layout, regenerate `calibre-config.json` directly instead of surfacing setup UI
+- If `calibre-config.json.bk` exists and validates cleanly, restore it before attempting UI recovery
 
 ## Available tools
 
@@ -52,6 +56,7 @@ Use this skill for file-to-file ebook conversion workflows. Think in terms of so
 - Always quote Windows paths that contain spaces
 - Resolve `CALIBRE_ROOT` once per task and reuse it across all subcommands
 - If path discovery has not happened yet or the request mixes metadata or library concerns, route through `calibre` first
+- If the router already repaired the config, re-read that config instead of opening the setup UI again
 - Prefer writing converted files next to the source file or into a clearly named output folder
 - If the user only names a target format, infer the output filename from the source basename
 - Before using advanced flags, inspect the format-specific help with `ebook-convert.exe input.ext output.ext -h`
@@ -69,31 +74,45 @@ Use this skill for file-to-file ebook conversion workflows. Think in terms of so
 - If the first output is structurally valid but visually poor, iterate with targeted options instead of rewriting the whole command blindly
 - If the request implies metadata changes as part of conversion, separate the conversion step from the metadata step and verify each independently
 
-## Common commands
+## Quick reference
+
+### Bootstrap
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
+$configPath = Join-Path $PWD 'calibre-config.json'
+$config = Get-Content $configPath | ConvertFrom-Json
+$calibreRoot = $config.calibreRoot
+function Resolve-CalibrePath($root, $value) {
+    if ([System.IO.Path]::IsPathRooted($value)) { return $value }
+    return Join-Path $root $value
+}
+$cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+$conv = Join-Path $cliDir 'ebook-convert.exe'
+$polish = Join-Path $cliDir 'ebook-polish.exe'
+$markdown = Join-Path $cliDir 'markdown-calibre.exe'
+$meta = Join-Path $cliDir 'ebook-meta.exe'
+```
+
+### Conversion and inspection
+
+```powershell
 & $conv 'C:\Books\input.epub' 'C:\Books\output.azw3'
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
 & $conv 'C:\Books\input.docx' 'C:\Books\output.epub' -h
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
 & $polish 'C:\Books\output.epub' 'C:\Books\output-polished.epub'
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
-& (Join-Path $calibreRoot 'Calibre\markdown-calibre.exe') 'C:\Books\manuscript.md' 'C:\Books\manuscript.epub'
+& $markdown 'C:\Books\manuscript.md' 'C:\Books\manuscript.epub'
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
-& (Join-Path $calibreRoot 'Calibre\ebook-meta.exe') 'C:\Books\output.epub'
+& $meta 'C:\Books\output.epub'
 ```
 
 ## Notes

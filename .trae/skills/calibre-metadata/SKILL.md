@@ -20,8 +20,12 @@ Use this skill for metadata inspection, metadata editing, cover extraction, and 
 
 - Locate the `calibre-config.json` file in the workspace root
 - Read `calibreRoot` and `cliPathRel` from this config
-- **Validation**: If `calibre-config.json` is missing or contains invalid paths, invoke the `calibre-setup` skill to show a UI folder picker
-- Treat the CLI tools as relative to `calibreRoot` according to the config variables
+- **Validation**: If `calibre-config.json` is missing or contains invalid paths, first try deterministic recovery from the portable workspace layout or `calibre-config.json.bk`; invoke `calibre-setup` only if those recovery paths still fail
+- Prefer `cliPathRel` relative to `calibreRoot`, but allow it to be absolute when the binaries live outside the portable root
+- Reuse the shared bootstrap template from `calibre/SKILL.md` instead of rebuilding path-resolution logic ad hoc
+- If this skill was reached through the `calibre` router, reuse the router's validated environment and do not prompt for setup again in the same task
+- If the workspace already contains a valid portable Calibre layout, regenerate `calibre-config.json` directly instead of surfacing setup UI
+- If `calibre-config.json.bk` exists and validates cleanly, restore it before attempting UI recovery
 
 ## Available tools
 
@@ -49,6 +53,7 @@ Use this skill for metadata inspection, metadata editing, cover extraction, and 
 - Prefer reading existing metadata before writing anything
 - Resolve `CALIBRE_ROOT` once per task and reuse it across all subcommands
 - If path discovery has not happened yet or the request mixes conversion or library concerns, route through `calibre` first
+- If the router already repaired the config, treat a second setup prompt as a bug and re-read the config instead
 - Use OPF export/import when many fields must be reviewed, transformed, or applied together
 - Treat remote metadata as suggestive data, not guaranteed truth
 - Do not overwrite local identifiers, comments, tags, or publisher unless the user asks for it or the fetched value has been explicitly chosen
@@ -66,36 +71,45 @@ Use this skill for metadata inspection, metadata editing, cover extraction, and 
 - If the user asks to enrich from online sources, fetch candidate metadata first and treat the result as a proposal
 - If the request mixes cover download and metadata editing, keep the requested cover operation separate from unrelated field changes
 
-## Common commands
+## Quick reference
+
+### Bootstrap
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
+$configPath = Join-Path $PWD 'calibre-config.json'
+$config = Get-Content $configPath | ConvertFrom-Json
+$calibreRoot = $config.calibreRoot
+function Resolve-CalibrePath($root, $value) {
+    if ([System.IO.Path]::IsPathRooted($value)) { return $value }
+    return Join-Path $root $value
+}
+$cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+$meta = Join-Path $cliDir 'ebook-meta.exe'
+$fetch = Join-Path $cliDir 'fetch-ebook-metadata.exe'
+```
+
+### Inspect and write
+
+```powershell
 & $meta 'C:\Books\sample.epub'
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
 & $meta 'C:\Books\sample.epub' --title 'New Title' --authors 'Author One & Author Two'
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
 & $meta 'C:\Books\sample.epub' --to-opf 'C:\Books\sample.opf'
 ```
 
+### Remote lookup
+
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
 & $fetch --isbn 9781234567890 --opf
 ```
 
 ```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
 & $fetch --title 'Example Book' --authors 'Example Author' --cover 'C:\Books\cover.jpg'
-```
-
-```powershell
-$calibreRoot = 'e:\Calibre\Calibre\Calibre Portable'
-& $meta 'C:\Books\sample.epub'
 ```
 
 ## Notes
