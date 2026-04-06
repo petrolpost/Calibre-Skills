@@ -47,8 +47,9 @@ Use this skill for database-backed library operations instead of single-file edi
 
 ## Standard transaction template
 
-- Execute every non-trivial library write as a transaction with six fixed phases: `environment gate`, `resolve ids`, `snapshot`, `normalize intent`, `mutate`, `verify`
+- Execute every non-trivial library write as a transaction with seven fixed phases: `environment gate`, `conflict gate`, `resolve ids`, `snapshot`, `normalize intent`, `mutate`, `verify`
 - The environment gate reads `calibre-config.json`, resolves `calibredb.exe`, resolves the target library path, and stops immediately if any prerequisite is invalid
+- The conflict gate checks for running `calibre` or `calibredb` processes and decides between `direct`, `fallback`, or `report-conflict`; do not kill user processes by default
 - `resolve ids` converts title, author, tag, or identifier searches into exact record ids before a mutating command is constructed
 - `snapshot` captures `id`, `title`, and every field that may be changed; if rollback may be needed, the snapshot must be sufficient to restore the prior state without inference
 - `normalize intent` converts natural-language requests into typed field operations such as `replace comments`, `clear comments`, or `append tags`
@@ -63,6 +64,9 @@ Use this skill for database-backed library operations instead of single-file edi
 - On Windows, prefer UTF-8 console settings for user-facing output, but treat `list --for-machine` plus `ConvertFrom-Json` as the authoritative verification path
 - If a write command prints mojibake, perform a fresh machine-readable read before classifying the operation as failed
 - Suppress non-essential stderr noise during machine reads so warning text cannot corrupt the JSON stream
+- If the Calibre root or library lives on removable storage, prewarm the drive with a cheap filesystem read before the first `calibredb` call in the transaction
+- After prewarm, allow one short retry for the first machine-readable read before classifying the failure
+- If `list --for-machine` fails with `apsw.CantOpenError`, do not misclassify the target as missing; retry resolution with `search` and inspect the record with `show_metadata`
 
 ## Failure handling
 
@@ -72,6 +76,9 @@ Use this skill for database-backed library operations instead of single-file edi
 - `mutation` failure: `calibredb` rejects the write; stop and report the error without assuming any final state
 - `verification` failure: read-back does not equal intended state; enter rollback mode when the task is reversible
 - `lock` failure: the library is locked by another Calibre process; retry through Content Server HTTP mode instead of attempting unrelated workarounds
+- `preflight-conflict` failure: a local Calibre process is already running before mutation begins; report the process list and choose direct file access only when the path is actually free
+- `read-path-divergence` failure: `list --for-machine` fails but `search` still resolves ids; treat this as a transport or backend-path issue, not as “book not found”
+- `cold-storage` failure: the first read against an external drive fails but a retry succeeds; record it as storage warm-up behavior rather than a missing-record condition
 
 ## First-principles model
 
@@ -124,11 +131,14 @@ Use this skill for database-backed library operations instead of single-file edi
 - If `calibre-config.json.bk` exists and validates cleanly, restore it before attempting UI recovery
 - Prefer `list`, `search`, and `show_metadata` before destructive commands
 - Prefer `list --search ... --fields ... --for-machine` when you need structured search results or verified state
+- If this workspace shows `list --for-machine` instability, fall back to `search` for id resolution and `show_metadata` for post-write verification of scalar fields
+- If the library path is on an external drive, prewarm with `Get-Item` on `metadata.db` or a lightweight `search` before relying on `list --for-machine`
 - Use plain `search` only when you need a quick existence check and no user-facing field summary
 - When searching Chinese or other non-ASCII metadata on Windows terminals, prefer machine-readable output to avoid mojibake in table output
 - Never mutate a record set located only by fuzzy title text if multiple non-equivalent matches remain
 - If multiple matches remain but they are clearly the same logical book in duplicate records, state that scope explicitly before mutating all of them
 - Before any write, classify the field operation as `replace`, `append`, `remove`, or `clear`
+- Before any write, check for running `calibre` or `calibredb` processes and never use `Stop-Process -Force` as the default resolution
 - Before any write, capture a write-before snapshot of all fields that may change
 - After changing authors, title, tags, series, or publisher, verify the changed field and any linked sort field when relevant
 - Treat `set_metadata` terminal output as non-authoritative and potentially garbled on Windows; trust structured read-back instead
@@ -137,6 +147,7 @@ Use this skill for database-backed library operations instead of single-file edi
 - When adding content, preserve the source file unless the user asks to move or replace it
 - If `calibredb.exe` reports a database lock ("Another Calibre program is running"), stop direct file-level write attempts and immediately switch to Content Server fallback mode
 - In fallback mode, use `--with-library http://localhost:8080/#library_id` (adjusting port as needed) to bypass the SQLite file lock by routing through the running Calibre instance
+- Do not leave setup dialogs or long-running helper processes hanging after recovery completes; clear them before starting a new transaction
 - For robust PowerShell JSON parsing with `--for-machine`, suppress stderr and join the output array to avoid warning-text corruption: `$json = (& $db ... --for-machine 2>$null) -join ""; $obj = $json | ConvertFrom-Json`
 - In one end-to-end task, do not surface the setup UI twice for the same missing-config condition
 
@@ -145,6 +156,9 @@ Use this skill for database-backed library operations instead of single-file edi
 - If the user asks to find a book, search first and summarize the matching record ids
 - If the user asks to inspect one known record, use `show_metadata` or structured `list --fields ... --for-machine`
 - If the user asks to modify metadata, first resolve exact ids, classify the field operation semantics, capture the snapshot, then write and read back
+- If a preflight conflict exists, prefer reporting or HTTP fallback over force-killing the interactive Calibre application
+- If `list --for-machine` fails but `search` returns ids, continue with an alternate read path instead of reporting “未找到图书”
+- If the first read from removable storage fails, prewarm and retry once before switching to the alternate read path
 - If the title search returns duplicates, decide whether they are the same logical book or different editions before mutating
 - If the user asks for a reversible test, report the intermediate state and the restored final state separately
 - If the user asks to empty a field, treat it as `clear` instead of `replace` with a guessed placeholder
@@ -168,11 +182,58 @@ function Resolve-CalibrePath($root, $value) {
 $libraryPath = Resolve-CalibrePath $calibreRoot $config.libraryPathRel
 $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
 $db = Join-Path $cliDir 'calibredb.exe'
+$metadataDbPath = Join-Path $libraryPath 'metadata.db'
 
-$searchJson = (& $db --with-library $libraryPath list --search 'isbn:9786263582972' --fields id,title,comments --for-machine 2>$null) -join ""
-$records = $searchJson | ConvertFrom-Json
-if (-not $records) { throw 'target not found' }
-$record = $records[0]
+# Set CALIBRE_CONFIG_DIRECTORY to ensure portable calibre uses correct config and doesn't crash/lock db
+$env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
+
+$conflicts = @(Get-Process calibre, calibredb -ErrorAction SilentlyContinue | Select-Object Id, ProcessName)
+if ($conflicts.Count -gt 0) {
+    @{
+        status = 'conflict'
+        conflict_strategy = 'report-or-fallback'
+        processes = $conflicts
+    } | ConvertTo-Json -Depth 5
+    exit 2
+}
+
+$null = Get-Item $metadataDbPath -ErrorAction Stop
+
+function Read-BookMachine($query) {
+    $json = (& $db --with-library $libraryPath list --search $query --fields id,title,comments --for-machine 2>$null) -join ""
+    if (-not [string]::IsNullOrWhiteSpace($json)) {
+        return ($json | ConvertFrom-Json)
+    }
+    return $null
+}
+
+$records = $null
+for ($attempt = 1; $attempt -le 2; $attempt++) {
+    try {
+        $records = Read-BookMachine 'isbn:9786263582972'
+        if ($records) { break }
+    } catch {
+        if ($attempt -eq 2) { break }
+        Start-Sleep -Milliseconds 800
+        $null = Get-Item $metadataDbPath -ErrorAction Stop
+    }
+}
+
+if (-not $records) {
+    $resolvedIds = @(& $db --with-library $libraryPath search 'isbn:9786263582972')
+    if (-not $resolvedIds) { throw 'target not found' }
+    $recordId = $resolvedIds[0].ToString().Trim()
+    $metaLines = & $db --with-library $libraryPath show_metadata $recordId
+    $titleLine = ($metaLines | Where-Object { $_ -match '^Title\s*:' } | Select-Object -First 1)
+    $commentsLine = ($metaLines | Where-Object { $_ -match '^Comments\s*:' } | Select-Object -First 1)
+    $record = [pscustomobject]@{
+        id = $recordId
+        title = ($titleLine -replace '^Title\s*:\s*', '').Trim()
+        comments = ($commentsLine -replace '^Comments\s*:\s*', '').Trim()
+    }
+} else {
+    $record = $records[0]
+}
 
 $snapshot = @{
     id = $record.id
@@ -192,8 +253,31 @@ if ($snapshot.comments -eq $intendedComment) {
 
 & $db --with-library $libraryPath set_metadata $record.id --field "comments:$intendedComment" *> $null
 
-$verifyJson = (& $db --with-library $libraryPath list --search "id:$($record.id)" --fields id,title,comments --for-machine 2>$null) -join ""
-$verified = ($verifyJson | ConvertFrom-Json)[0]
+$verified = $null
+for ($attempt = 1; $attempt -le 2; $attempt++) {
+    try {
+        $verifiedRecords = Read-BookMachine "id:$($record.id)"
+        if ($verifiedRecords) {
+            $verified = $verifiedRecords[0]
+            break
+        }
+    } catch {
+        if ($attempt -eq 2) { break }
+        Start-Sleep -Milliseconds 800
+        $null = Get-Item $metadataDbPath -ErrorAction Stop
+    }
+}
+
+if (-not $verified) {
+    $verifyMetaLines = & $db --with-library $libraryPath show_metadata $record.id
+    $verifyTitleLine = ($verifyMetaLines | Where-Object { $_ -match '^Title\s*:' } | Select-Object -First 1)
+    $verifyCommentsLine = ($verifyMetaLines | Where-Object { $_ -match '^Comments\s*:' } | Select-Object -First 1)
+    $verified = [pscustomobject]@{
+        id = $record.id
+        title = ($verifyTitleLine -replace '^Title\s*:\s*', '').Trim()
+        comments = ($verifyCommentsLine -replace '^Comments\s*:\s*', '').Trim()
+    }
+}
 
 @{
     status = 'success'
@@ -224,6 +308,7 @@ function Resolve-CalibrePath($root, $value) {
 $libraryPath = Resolve-CalibrePath $calibreRoot $config.libraryPathRel
 $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
 $db = Join-Path $cliDir 'calibredb.exe'
+$env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
 $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 ```
@@ -296,3 +381,6 @@ $obj = $json | ConvertFrom-Json
 - Real-world tests in this workspace showed that structured read-back is more reliable than direct write-command output for Chinese metadata on Windows
 - The recommended PowerShell parsing technique uses `-join ""` and `2>$null` to handle stdout noise safely
 - Real-world tests in this workspace also showed that tag changes need explicit replace or append semantics, and reversible tests need a write-before snapshot
+- A later review also showed that force-killing `calibre` during preflight is too aggressive; the safer default is conflict reporting plus fallback
+- Another review showed that `list --for-machine` can intermittently raise `apsw.CantOpenError` while `search` and `show_metadata` still work; do not treat that pattern as “target not found”
+- Because this workspace uses an external drive for the Calibre root and library, first-access latency can matter; prewarming `metadata.db` and retrying once is safer than immediately reporting failure

@@ -84,6 +84,7 @@ function Resolve-CalibrePath($root, $value) {
     return Join-Path $root $value
 }
 $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+$env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
 $meta = Join-Path $cliDir 'ebook-meta.exe'
 $fetch = Join-Path $cliDir 'fetch-ebook-metadata.exe'
 ```
