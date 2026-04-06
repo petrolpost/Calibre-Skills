@@ -1,0 +1,6 @@
+{
+  "_comment": "Example config. Copy to calibre-config.json and adjust paths for your machine.",
+  "cliPathRel": "Calibre",
+  "calibreRoot": "C:\\Path\\To\\Calibre Portable",
+  "libraryPathRel": "Calibre Library"
+}

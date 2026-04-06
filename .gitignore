@@ -5,3 +5,6 @@
 /ebook-edit-portable.exe
 /ebook-viewer-portable.exe
 /calibre-config.json
+/calibre-config.local.json
+/calibre-config.json.bk
+calibre-config.local.json
