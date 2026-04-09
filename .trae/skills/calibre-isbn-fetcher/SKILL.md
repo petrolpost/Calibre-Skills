@@ -62,6 +62,11 @@ Instead of generating raw code, you MUST invoke the registered reusable script f
 .\.trae\skills\calibre-isbn-fetcher\Fetch-Meta.ps1 -ISBN "9786263582972"
 ```
 
+For quieter output in Agent workflows:
+```powershell
+.\.trae\skills\calibre-isbn-fetcher\Fetch-Meta.ps1 -ISBN "9786263582972" -DiagnosticsMaxLines 40
+```
+
 See the registered usage guide [Fetch-Meta.md](file:///e:/workspaces/新建文件夹/Calibre-Skills/.trae/skills/calibre-isbn-fetcher/Fetch-Meta.md) for the input contract and output schema.
 
 Once the script outputs the initial raw payload, you as the AI Agent MUST intercept `data.raw_comments` and `data.raw_tags`, re-process them through LLM rewriting (AI Enrichment), and then output the final JSON.

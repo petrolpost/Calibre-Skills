@@ -19,6 +19,9 @@
 .\.trae\skills\calibre-isbn-fetcher\Fetch-Meta.ps1 -ISBN "9787516827208"
 ```
 
+**可选参数**
+- `-DiagnosticsMaxLines <int>`：限制 `diagnostics` 输出行数（默认 80）；设为 `0` 表示不限制。
+
 ## 📋 预期输出格式
 执行后，脚本将标准输出一段结构化 JSON：
 

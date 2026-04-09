@@ -59,6 +59,11 @@ $jsonInput = @"
 .\.trae\skills\calibre-json-updater\Update-Meta.ps1 -JsonData $jsonInput
 ```
 
+For efficiency in Agent workflows, prefer:
+```powershell
+.\.trae\skills\calibre-json-updater\Update-Meta.ps1 -JsonData $jsonInput -ReadProfile intent-only -OutputProfile lite
+```
+
 See the registered usage guide [Update-Meta.md](file:///e:/workspaces/新建文件夹/Calibre-Skills/.trae/skills/calibre-json-updater/Update-Meta.md) for the parameter contract and result schema.
 
 ## Failure Handling

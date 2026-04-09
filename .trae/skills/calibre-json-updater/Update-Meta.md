@@ -28,6 +28,11 @@ $json = @"
 .\.trae\skills\calibre-json-updater\Update-Meta.ps1 -JsonData $json
 ```
 
+**可选参数（提升端到端效率/减少输出体积）**
+- `-ReadProfile all|intent-only`：默认 `all`；设为 `intent-only` 时仅读取/验证本次更新涉及的字段（例如只改 tags 就不读取 comments）。
+- `-OutputProfile full|lite`：默认 `full`；设为 `lite` 时会对长文本字段（例如 comments）做截断预览输出。
+- `-MaxStringPreviewChars <int>`：`OutputProfile=lite` 时的截断长度（默认 240）；设为 `0` 表示不截断。
+
 ## 📋 预期输出格式
 执行后，将以结构化的 JSON 输出操作状态：
 

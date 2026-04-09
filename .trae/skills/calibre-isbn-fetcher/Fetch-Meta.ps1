@@ -16,7 +16,9 @@ The 10 or 13 digit ISBN string of the book you want to fetch.
 
 param (
     [Parameter(Mandatory=$true)]
-    [string]$ISBN
+    [string]$ISBN,
+    [Parameter(Mandatory=$false)]
+    [int]$DiagnosticsMaxLines = 80
 )
 
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -157,7 +159,12 @@ if (Test-Path $tempOpf) {
     $result.fetch_status = 'fetched'
     $result.requires_confirmation = @()
 } else {
-    $result.diagnostics = @($fetchOutput | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $diagnostics = @($fetchOutput | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($DiagnosticsMaxLines -gt 0 -and $diagnostics.Count -gt $DiagnosticsMaxLines) {
+        $result.diagnostics = @($diagnostics | Select-Object -First $DiagnosticsMaxLines)
+    } else {
+        $result.diagnostics = $diagnostics
+    }
 }
 
 Write-StructuredResult $result

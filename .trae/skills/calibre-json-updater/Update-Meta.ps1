@@ -15,7 +15,15 @@ $json = '{"isbn": "9787516827208", "title": "New Title", "tags": ["Tag1", "Tag2"
 
 param (
     [Parameter(Mandatory=$true)]
-    [string]$JsonData
+    [string]$JsonData,
+    [Parameter(Mandatory=$false)]
+    [ValidateSet('full', 'lite')]
+    [string]$OutputProfile = 'full',
+    [Parameter(Mandatory=$false)]
+    [ValidateSet('all', 'intent-only')]
+    [string]$ReadProfile = 'all',
+    [Parameter(Mandatory=$false)]
+    [int]$MaxStringPreviewChars = 240
 )
 
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -39,7 +47,33 @@ try {
 if (-not $meta.isbn) { throw "The provided JSON must contain an 'isbn' field." }
 
 function Write-StructuredResult($value) {
-    [Console]::Out.WriteLine(($value | ConvertTo-Json -Depth 6))
+    if ($OutputProfile -eq 'lite') {
+        [Console]::Out.WriteLine(($value | ConvertTo-Json -Depth 6 -Compress))
+    } else {
+        [Console]::Out.WriteLine(($value | ConvertTo-Json -Depth 6))
+    }
+}
+
+function Truncate-StringForOutput($value) {
+    if ($null -eq $value) { return '' }
+    $text = Normalize-String $value
+    if (-not $text) { return '' }
+    if ($OutputProfile -ne 'lite') { return $text }
+    if ($MaxStringPreviewChars -le 0) { return $text }
+    if ($text.Length -le $MaxStringPreviewChars) { return $text }
+    return $text.Substring(0, $MaxStringPreviewChars) + '...'
+}
+
+function Select-ReadFields($intendedFieldKeys) {
+    if ($ReadProfile -eq 'all') {
+        return @('id', 'title', 'authors', 'publisher', 'pubdate', 'comments', 'tags')
+    }
+
+    $fields = @('id', 'title')
+    foreach ($key in @($intendedFieldKeys)) {
+        if ($key -in @('title', 'authors', 'publisher', 'pubdate', 'comments', 'tags')) { $fields += $key }
+    }
+    return @($fields | Sort-Object -Unique)
 }
 
 function Normalize-String($value) {
@@ -100,7 +134,7 @@ function Test-WebLibraryConnectivity($url) {
 }
 
 function Should-TryHttpFallback($details) {
-    return $details -match '内容服务器|calibre-server\.exe|Another Calibre program is running|another calibre program is running|content server'
+    return $details -match 'calibre-server\.exe|Another Calibre program is running|another calibre program is running|content server'
 }
 
 function Get-NormalizedPath($path) {
@@ -243,8 +277,9 @@ if (-not ($libraryPath -match "^http")) {
     $null = Get-Item $metadataDbPath -ErrorAction SilentlyContinue
 }
 
-function Read-BookMachine($query) {
-    $command = Invoke-Calibredb @("--with-library", $libraryPath, "list", "--search", $query, "--fields", "id,title,authors,publisher,pubdate,comments,tags", "--for-machine")
+function Read-BookMachine($query, $fields) {
+    $fieldsCsv = (@($fields) -join ',')
+    $command = Invoke-Calibredb @("--with-library", $libraryPath, "list", "--search", $query, "--fields", $fieldsCsv, "--for-machine")
     if ($command.exit_code -ne 0) {
         $details = ($command.output | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
         throw "Machine-readable read failed for query [$query]: $details"
@@ -254,10 +289,20 @@ function Read-BookMachine($query) {
     return $null
 }
 
+$intendedFields = @{}
+if ($meta.PSObject.Properties.Match('title').Count) { $intendedFields.title = Normalize-String $meta.title }
+if ($meta.PSObject.Properties.Match('authors').Count) { $intendedFields.authors = Normalize-Authors $meta.authors }
+if ($meta.PSObject.Properties.Match('publisher').Count) { $intendedFields.publisher = Normalize-String $meta.publisher }
+if ($meta.PSObject.Properties.Match('pubdate').Count) { $intendedFields.pubdate = Normalize-String $meta.pubdate }
+if ($meta.PSObject.Properties.Match('comments').Count) { $intendedFields.comments = Normalize-String $meta.comments }
+if ($meta.PSObject.Properties.Match('tags').Count) { $intendedFields.tags = Normalize-Tags $meta.tags }
+
+$readFields = Select-ReadFields $intendedFields.Keys
+
 $records = $null
 for ($attempt = 1; $attempt -le 2; $attempt++) {
     try {
-        $records = Read-BookMachine "id:$recordId"
+        $records = Read-BookMachine "id:$recordId" $readFields
         if ($records) { break }
     } catch {
         if ($attempt -eq 2) { break }
@@ -271,14 +316,6 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
 if (-not $records) { throw "Failed to read snapshot for ID: $recordId" }
 $snapshot = $records[0]
 
-$intendedFields = @{}
-if ($meta.PSObject.Properties.Match('title').Count) { $intendedFields.title = Normalize-String $meta.title }
-if ($meta.PSObject.Properties.Match('authors').Count) { $intendedFields.authors = Normalize-Authors $meta.authors }
-if ($meta.PSObject.Properties.Match('publisher').Count) { $intendedFields.publisher = Normalize-String $meta.publisher }
-if ($meta.PSObject.Properties.Match('pubdate').Count) { $intendedFields.pubdate = Normalize-String $meta.pubdate }
-if ($meta.PSObject.Properties.Match('comments').Count) { $intendedFields.comments = Normalize-String $meta.comments }
-if ($meta.PSObject.Properties.Match('tags').Count) { $intendedFields.tags = Normalize-Tags $meta.tags }
-
 $mismatches = @()
 foreach ($field in $intendedFields.Keys) {
     switch ($field) {
@@ -286,7 +323,7 @@ foreach ($field in $intendedFields.Keys) {
             if ((Normalize-Authors $snapshot.authors) -ne $intendedFields[$field]) { $mismatches += $field }
         }
         'tags' {
-            if (@(Normalize-Tags $snapshot.tags) -join '|' -ne @($intendedFields[$field]) -join '|') { $mismatches += $field }
+            if ((@(Normalize-Tags $snapshot.tags) -join '|') -ne (@($intendedFields[$field]) -join '|')) { $mismatches += $field }
         }
         'pubdate' {
             if (-not (Compare-DateValue $snapshot.pubdate $intendedFields[$field])) { $mismatches += $field }
@@ -298,7 +335,7 @@ foreach ($field in $intendedFields.Keys) {
 }
 
 if ($mismatches.Count -eq 0) {
-    Write-StructuredResult @{
+    $noOpResult = @{
         status = 'no-op'
         library_mode = $libraryMode
         record_id = $recordId
@@ -307,6 +344,12 @@ if ($mismatches.Count -eq 0) {
         final_state = $snapshot
         verified_fields = @($intendedFields.Keys)
     }
+    if ($OutputProfile -eq 'lite') {
+        if ($noOpResult.snapshot -and $noOpResult.snapshot.PSObject.Properties.Match('comments').Count) { $noOpResult.snapshot.comments = Truncate-StringForOutput $noOpResult.snapshot.comments }
+        if ($noOpResult.final_state -and $noOpResult.final_state.PSObject.Properties.Match('comments').Count) { $noOpResult.final_state.comments = Truncate-StringForOutput $noOpResult.final_state.comments }
+        if ($noOpResult.intended_state -and $noOpResult.intended_state.PSObject.Properties.Match('comments').Count) { $noOpResult.intended_state.comments = Truncate-StringForOutput $noOpResult.intended_state.comments }
+    }
+    Write-StructuredResult $noOpResult
     exit 0
 }
 
@@ -328,7 +371,7 @@ if ($mutateCommand.exit_code -ne 0) {
 $verifiedRecords = $null
 for ($attempt = 1; $attempt -le 2; $attempt++) {
     try {
-        $verifiedRecords = Read-BookMachine "id:$recordId"
+        $verifiedRecords = Read-BookMachine "id:$recordId" $readFields
         if ($verifiedRecords) { break }
     } catch {
         if ($attempt -eq 2) { break }
@@ -349,7 +392,7 @@ foreach ($field in $intendedFields.Keys) {
             if ((Normalize-Authors $verified.authors) -ne $intendedFields[$field]) { $verificationFailures += $field }
         }
         'tags' {
-            if (@(Normalize-Tags $verified.tags) -join '|' -ne @($intendedFields[$field]) -join '|') { $verificationFailures += $field }
+            if ((@(Normalize-Tags $verified.tags) -join '|') -ne (@($intendedFields[$field]) -join '|')) { $verificationFailures += $field }
         }
         'pubdate' {
             if (-not (Compare-DateValue $verified.pubdate $intendedFields[$field])) { $verificationFailures += $field }
@@ -371,6 +414,12 @@ $result = @{
     final_state = $verified
     verified_fields = @($intendedFields.Keys | Where-Object { $_ -notin $verificationFailures })
     failed_fields = $verificationFailures
+}
+
+if ($OutputProfile -eq 'lite') {
+    if ($result.snapshot -and $result.snapshot.PSObject.Properties.Match('comments').Count) { $result.snapshot.comments = Truncate-StringForOutput $result.snapshot.comments }
+    if ($result.final_state -and $result.final_state.PSObject.Properties.Match('comments').Count) { $result.final_state.comments = Truncate-StringForOutput $result.final_state.comments }
+    if ($result.intended_state -and $result.intended_state.PSObject.Properties.Match('comments').Count) { $result.intended_state.comments = Truncate-StringForOutput $result.intended_state.comments }
 }
 
 Write-StructuredResult $result
