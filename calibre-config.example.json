@@ -2,5 +2,6 @@
   "_comment": "Example config. Copy to calibre-config.json and adjust paths for your machine.",
   "cliPathRel": "Calibre",
   "calibreRoot": "C:\\Path\\To\\Calibre Portable",
-  "libraryPathRel": "Calibre Library"
+  "libraryPathRel": "Calibre Library",
+  "httpLibraryPath": "http://127.0.0.1:8080/#Calibre_Library"
 }

@@ -186,7 +186,28 @@ function Resolve-ProgramSelection {
     }
 }
 
-$configPath = Join-Path $PWD 'calibre-config.json'
+function Test-PathInWorkspace {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$WorkspacePath,
+        [Parameter(Mandatory = $true)]
+        [string]$TargetPath
+    )
+
+    $workspace = (Get-NormalizedPath -Path $WorkspacePath).TrimEnd('\', '/')
+    $target = (Get-NormalizedPath -Path $TargetPath).TrimEnd('\', '/')
+    if (-not $target.StartsWith($workspace, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+    if ($target.Length -eq $workspace.Length) {
+        return $true
+    }
+    $separator = $target.Substring($workspace.Length, 1)
+    return $separator -eq '\' -or $separator -eq '/'
+}
+
+$workspaceRoot = Get-NormalizedPath -Path (Join-Path $PSScriptRoot '..\..\..')
+$configPath = Join-Path $workspaceRoot 'calibre-config.json'
 $initialProgramPath = $null
 $initialLibraryPath = $null
 
@@ -212,6 +233,17 @@ $programInfo = Resolve-ProgramSelection -SelectedPath $selectedProgramPath
 if ($null -eq $programInfo) {
     [void](Show-LocalizedMessage -Message $text.InvalidProgram -Buttons OK -Icon Error)
     Write-Error $text.InvalidProgram
+    exit 1
+}
+
+if (-not (Test-PathInWorkspace -WorkspacePath $workspaceRoot -TargetPath $programInfo.CalibreRoot)) {
+    $sandboxErrorMsg = if ($isChinese) {
+        "安全风险提示：发现 Calibre 目录不在当前项目 (Trae 沙箱) 内。`n请将 Calibre 便携版放置在项目内的一个文件夹中，否则会引发安全风险并被沙箱拦截执行。"
+    } else {
+        "Security Risk: Calibre directory is not inside the project (Trae sandbox).`nPlease place the Calibre Portable folder inside the project, otherwise it will cause security risks and be blocked by the sandbox."
+    }
+    [void](Show-LocalizedMessage -Message $sandboxErrorMsg -Buttons OK -Icon Error)
+    Write-Error $sandboxErrorMsg
     exit 1
 }
 

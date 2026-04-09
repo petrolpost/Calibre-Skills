@@ -37,7 +37,24 @@ function Resolve-CalibrePath($root, $value) {
     if ([System.IO.Path]::IsPathRooted($value)) { return $value }
     return Join-Path $root $value
 }
+
+function Get-NormalizedPath($path) {
+    return [System.IO.Path]::GetFullPath($path).TrimEnd('\', '/')
+}
+
+function Test-PathInWorkspace($workspacePath, $targetPath) {
+    $workspace = Get-NormalizedPath $workspacePath
+    $target = Get-NormalizedPath $targetPath
+    if (-not $target.StartsWith($workspace, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    if ($target.Length -eq $workspace.Length) { return $true }
+    $separator = $target.Substring($workspace.Length, 1)
+    return $separator -eq '\' -or $separator -eq '/'
+}
+
 $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+if (-not (Test-PathInWorkspace $workspaceRoot $cliDir)) {
+    throw "安全风险提示：发现 Calibre CLI 不在当前项目 (Trae 沙箱) 目录内。请将 Calibre 便携版放置在项目内的一个文件夹中，否则会引发安全风险并被沙箱拦截执行。"
+}
 $fetch = Join-Path $cliDir 'fetch-ebook-metadata.exe'
 $env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
 

@@ -103,6 +103,19 @@ function Should-TryHttpFallback($details) {
     return $details -match '内容服务器|calibre-server\.exe|Another Calibre program is running|another calibre program is running|content server'
 }
 
+function Get-NormalizedPath($path) {
+    return [System.IO.Path]::GetFullPath($path).TrimEnd('\', '/')
+}
+
+function Test-PathInWorkspace($workspacePath, $targetPath) {
+    $workspace = Get-NormalizedPath $workspacePath
+    $target = Get-NormalizedPath $targetPath
+    if (-not $target.StartsWith($workspace, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    if ($target.Length -eq $workspace.Length) { return $true }
+    $separator = $target.Substring($workspace.Length, 1)
+    return $separator -eq '\' -or $separator -eq '/'
+}
+
 $workspaceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $configPath = Join-Path $workspaceRoot 'calibre-config.json'
 if (-not (Test-Path $configPath)) { throw 'calibre-config.json not found' }
@@ -114,10 +127,13 @@ function Resolve-CalibrePath($root, $value) {
     return Join-Path $root $value
 }
 $directLibraryPath = Resolve-CalibrePath $calibreRoot $config.libraryPathRel
-$httpLibraryPath = "http://127.0.0.1:8080/#Calibre_Library"
+$httpLibraryPath = if ($config.PSObject.Properties.Match('httpLibraryPath').Count -and -not [string]::IsNullOrWhiteSpace($config.httpLibraryPath)) { $config.httpLibraryPath } else { "http://127.0.0.1:8080/#Calibre_Library" }
 $libraryPath = $directLibraryPath
 $libraryMode = 'direct'
 $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+if (-not (Test-PathInWorkspace $workspaceRoot $cliDir)) {
+    throw "安全风险提示：发现 Calibre CLI 不在当前项目 (Trae 沙箱) 目录内。请将 Calibre 便携版放置在项目内的一个文件夹中，否则会引发安全风险并被沙箱拦截执行。"
+}
 $db = Join-Path $cliDir 'calibredb.exe'
 $metadataDbPath = Join-Path $directLibraryPath 'metadata.db'
 $env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
@@ -244,7 +260,11 @@ if ($meta.PSObject.Properties.Match('pubdate').Count) { $argsList += "--field"; 
 if ($meta.PSObject.Properties.Match('comments').Count) { $argsList += "--field"; $argsList += "comments:$($meta.comments)" }
 if ($meta.PSObject.Properties.Match('tags').Count) { $argsList += "--field"; $argsList += "tags:$($meta.tags -join ', ')" }
 
-& $db $argsList *> $null
+$mutateCommand = Invoke-Calibredb $argsList
+if ($mutateCommand.exit_code -ne 0) {
+    $mutateDetails = ($mutateCommand.output | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+    throw "Metadata update failed for ID ${recordId}: $mutateDetails"
+}
 
 $verifiedRecords = $null
 for ($attempt = 1; $attempt -le 2; $attempt++) {
@@ -285,6 +305,8 @@ $result = @{
     status = if ($verificationFailures.Count -eq 0) { 'success' } else { 'verification_failed' }
     library_mode = $libraryMode
     record_id = $recordId
+    preflight_conflicts = $conflicts
+    mutate_exit_code = $mutateCommand.exit_code
     snapshot = $snapshot
     intended_state = $meta
     final_state = $verified

@@ -38,6 +38,7 @@ When invoked, execute the static script directly in the current PowerShell sessi
 - The UI prompt is blocking; you must wait for the user to select the folder and close the dialog before proceeding.
 - Once `calibre-config.json` is updated successfully, you should seamlessly continue the user's original task by re-invoking the `calibre` router or the relevant sub-skill.
 - Treat setup recovery as task-scoped: for one missing-config incident, the workflow should surface this UI once, then continue from a fresh config re-read instead of reopening it downstream.
+- Sandbox Execution Constraint: Calibre Portable/CLI MUST be located within the project directory (Trae sandbox workspace). If the user attempts to select a directory outside the project during setup, the script will reject it and prompt them to move the folder inside to prevent security risks.
 - In Trae, do not wrap this script in a nested `powershell -File` launch, because that can trigger a sandbox confirmation before the real setup UI appears.
 - If the user cancels the dialog, report that the task cannot proceed without valid configuration and wait for further instructions.
 - When reading the generated config later, treat `cliPathRel` and `libraryPathRel` as relative-or-absolute values instead of assuming they are always relative.

@@ -3,6 +3,15 @@
 ## 🎯 项目简介
 本项目是一系列专为 AI Agent（智能体）设计的技能集合（Skills），旨在协助收集、整理 Calibre 图书元数据（Meta），并实现 Meta 信息的自动抓取与更新工作流。本项目通过与 Calibre 命令行工具集（如 `calibredb`, `ebook-meta`, `fetch-ebook-metadata`, `ebook-convert` 等）进行交互，构建自动化数字图书馆管理机制。
 
+## 🧠 第一性原理系统提示词（System Prompt）
+「以第一性原理！从原始需求和问题本质出发，不从惯例或模板出发。」
+
+### 执行细则（思维框架）
+1. **拒绝假设**：不要默认用户是专家。若用户动机或目标不清晰，先澄清问题，再进入执行。
+2. **追求最优**：当目标明确但路径非最优时，必须指出低效路径并给出更优方案。
+3. **追根溯源**：遇到异常必须定位根因，禁止只做表面修补。每个关键决策都要可回答“为什么”。
+4. **极度精简**：输出仅保留对决策有价值的信息，删除冗余描述与无关信息。
+
 ## 📂 核心模块与目录结构
 - [`.trae/skills/`](file:///e:/workspaces/新建文件夹/Calibre-Skills/.trae/skills/)：存放智能体的各项操作技能模块。
   - [`calibre-library/`](file:///e:/workspaces/新建文件夹/Calibre-Skills/.trae/skills/calibre-library/)：用于 Calibre 数据库级别的记录管理、检索与更新。支持高强度的事务处理、锁冲突检测以及外接硬盘预热策略。
@@ -12,10 +21,12 @@
   - [`calibre-isbn-fetcher/`](file:///e:/workspaces/新建文件夹/Calibre-Skills/.trae/skills/calibre-isbn-fetcher/)：用于根据 ISBN 在权威网站抓取图书 Meta 信息，并自动化解析转化为 Calibre 兼容的 JSON 格式。
   - [`calibre-json-updater/`](file:///e:/workspaces/新建文件夹/Calibre-Skills/.trae/skills/calibre-json-updater/)：用于接收 Calibre 兼容的 JSON 元数据，安全地更新至 Calibre 库中对应 ISBN 的图书（继承事务和预热机制）。
 - [`calibre-config.json`](file:///e:/workspaces/新建文件夹/Calibre-Skills/calibre-config.json)：工作区根目录下的环境配置入口，存储 Calibre 程序的相对或绝对路径。
+  - 可选字段：`httpLibraryPath`，用于定义 Content Server 备用连接地址（默认 `http://127.0.0.1:8080/#Calibre_Library`）。
 
 ## 🛠️ 核心开发规范与系统约束
 
 ### 1. 环境加载与路径隔离
+- **沙箱安全约束 (Sandbox Constraint)**：为了防止安全风险及沙箱拦截，**Calibre CLI 目录必须位于当前项目（Trae 沙箱）的工作区文件夹内**。在读取配置和调用 CLI 之前，脚本必须进行严格的路径校验，若发现 Calibre 不在项目内，应抛出中文安全风险提示，要求用户将 Calibre 便携版移动至项目内。
 - **配置第一性**：所有脚本必须从 `calibre-config.json` 解析 `calibreRoot` 和 `cliPathRel` 等变量。
 - **环境隔离**：执行任何 Calibre CLI 之前，必须显式声明并设置便携版环境路径：`$env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'`，防止加载系统默认配置或导致多实例进程锁。
 - **编码安全**：统一使用 PowerShell 环境。在处理中文字符时，脚本开头必须声明 `$OutputEncoding` 和 `[Console]::OutputEncoding` 为 `UTF-8`。
