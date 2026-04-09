@@ -117,24 +117,70 @@ function Test-PathInWorkspace($workspacePath, $targetPath) {
 }
 
 $workspaceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
-$configPath = Join-Path $workspaceRoot 'calibre-config.json'
-if (-not (Test-Path $configPath)) { throw 'calibre-config.json not found' }
-$config = Get-Content $configPath -Raw | ConvertFrom-Json
-$calibreRoot = $config.calibreRoot
-
 function Resolve-CalibrePath($root, $value) {
     if ([System.IO.Path]::IsPathRooted($value)) { return $value }
     return Join-Path $root $value
 }
-$directLibraryPath = Resolve-CalibrePath $calibreRoot $config.libraryPathRel
-$httpLibraryPath = if ($config.PSObject.Properties.Match('httpLibraryPath').Count -and -not [string]::IsNullOrWhiteSpace($config.httpLibraryPath)) { $config.httpLibraryPath } else { "http://127.0.0.1:8080/#Calibre_Library" }
+
+function Load-CalibreConfigSelection($path) {
+    $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $calibreRoot = $config.calibreRoot
+    if ([string]::IsNullOrWhiteSpace($calibreRoot) -or -not (Test-Path -LiteralPath $calibreRoot)) {
+        throw "Invalid calibreRoot in $path"
+    }
+
+    $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+    if (-not (Test-PathInWorkspace $workspaceRoot $cliDir)) {
+        throw "CLI not in workspace for $path"
+    }
+    if (-not (Test-Path -LiteralPath $cliDir)) {
+        throw "CLI dir missing for $path"
+    }
+
+    $db = Join-Path $cliDir 'calibredb.exe'
+    if (-not (Test-Path -LiteralPath $db)) {
+        throw "calibredb.exe not found for $path"
+    }
+
+    $directLibraryPath = Resolve-CalibrePath $calibreRoot $config.libraryPathRel
+    if (-not (Test-Path -LiteralPath $directLibraryPath)) {
+        throw "Library path not found for $path"
+    }
+
+    $httpLibraryPath = if ($config.PSObject.Properties.Match('httpLibraryPath').Count -and -not [string]::IsNullOrWhiteSpace($config.httpLibraryPath)) { $config.httpLibraryPath } else { "http://127.0.0.1:8080/#Calibre_Library" }
+
+    return [pscustomobject]@{
+        config = $config
+        calibreRoot = $calibreRoot
+        cliDir = $cliDir
+        db = $db
+        directLibraryPath = $directLibraryPath
+        httpLibraryPath = $httpLibraryPath
+    }
+}
+
+$primaryConfigPath = Join-Path $workspaceRoot 'calibre-config.json'
+$localConfigPath = Join-Path $workspaceRoot 'calibre-config.local.json'
+
+$selection = $null
+if (Test-Path -LiteralPath $primaryConfigPath) {
+    try { $selection = Load-CalibreConfigSelection -path $primaryConfigPath } catch { }
+}
+if (-not $selection -and (Test-Path -LiteralPath $localConfigPath)) {
+    $selection = Load-CalibreConfigSelection -path $localConfigPath
+}
+if (-not $selection) {
+    throw 'calibre-config.json is invalid and no usable calibre-config.local.json was found.'
+}
+
+$config = $selection.config
+$calibreRoot = $selection.calibreRoot
+$directLibraryPath = $selection.directLibraryPath
+$httpLibraryPath = $selection.httpLibraryPath
 $libraryPath = $directLibraryPath
 $libraryMode = 'direct'
-$cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
-if (-not (Test-PathInWorkspace $workspaceRoot $cliDir)) {
-    throw "安全风险提示：发现 Calibre CLI 不在当前项目 (Trae 沙箱) 目录内。请将 Calibre 便携版放置在项目内的一个文件夹中，否则会引发安全风险并被沙箱拦截执行。"
-}
-$db = Join-Path $cliDir 'calibredb.exe'
+$cliDir = $selection.cliDir
+$db = $selection.db
 $metadataDbPath = Join-Path $directLibraryPath 'metadata.db'
 $env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
 
@@ -144,41 +190,54 @@ if (-not ($libraryPath -match "^http")) {
     $null = Get-Item $metadataDbPath -ErrorAction SilentlyContinue
 }
 
-$searchCommand = Invoke-Calibredb @("--with-library", $libraryPath, "search", "isbn:$($meta.isbn)")
-$searchIds = @()
-if ($searchCommand.exit_code -eq 0) {
-    $searchIds = Resolve-SearchIds $searchCommand.output
-} else {
-    $details = ($searchCommand.output | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+function Resolve-RecordIdByIsbn($isbn) {
+    $args = @("--with-library", $libraryPath, "list", "--search", "isbn:$isbn", "--fields", "id,identifiers", "--for-machine")
+    $stdout = @(& $db @args 2>$null)
+    $jsonText = ($stdout -join "")
+    if ([string]::IsNullOrWhiteSpace($jsonText)) {
+        $probe = Invoke-Calibredb $args
+        if ($probe.exit_code -ne 0) {
+            $details = ($probe.output | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+            throw $details
+        }
+        return $null
+    }
+
+    $records = $jsonText | ConvertFrom-Json
+    if (-not $records) { return $null }
+
+    $matches = @($records | Where-Object { $_.identifiers -and $_.identifiers.isbn -eq $isbn })
+    if (-not $matches -or $matches.Count -eq 0) { return $null }
+    if ($matches.Count -gt 1) { throw "Multiple records matched the same ISBN: $isbn" }
+    return $matches[0].id.ToString()
+}
+
+$recordId = $null
+try {
+    $recordId = Resolve-RecordIdByIsbn $meta.isbn
+} catch {
+    $details = $_.Exception.Message
     if (Should-TryHttpFallback $details) {
         if (Test-WebLibraryConnectivity $httpLibraryPath) {
             $libraryPath = $httpLibraryPath
             $libraryMode = 'http-fallback'
-            $searchCommand = Invoke-Calibredb @("--with-library", $libraryPath, "search", "isbn:$($meta.isbn)")
-            if ($searchCommand.exit_code -ne 0) {
-                $httpDetails = ($searchCommand.output | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
-                throw "HTTP fallback search failed for ISBN $($meta.isbn): $httpDetails"
-            }
-            $searchIds = Resolve-SearchIds $searchCommand.output
+            $recordId = Resolve-RecordIdByIsbn $meta.isbn
         } else {
             Start-Sleep -Milliseconds 800
             $null = Get-Item $metadataDbPath -ErrorAction SilentlyContinue
-            $retryCommand = Invoke-Calibredb @("--with-library", $directLibraryPath, "search", "isbn:$($meta.isbn)")
-            if ($retryCommand.exit_code -ne 0) {
-                $retryDetails = ($retryCommand.output | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
-                throw "Direct library search failed for ISBN $($meta.isbn) after web probe was unavailable: $retryDetails"
-            }
-            $searchIds = Resolve-SearchIds $retryCommand.output
+            $libraryPath = $directLibraryPath
+            $libraryMode = 'direct'
+            $recordId = Resolve-RecordIdByIsbn $meta.isbn
         }
     } else {
         throw "Direct library search failed for ISBN $($meta.isbn): $details"
     }
 }
-if (-not $searchIds -or $searchIds.Count -eq 0) {
+
+if (-not $recordId) {
     if ($libraryPath -match "^http") { throw "Target ISBN not found or HTTP fallback is unavailable: $($meta.isbn)" }
     throw "Target ISBN not found in library: $($meta.isbn)"
 }
-$recordId = $searchIds[0]
 
 if (-not ($libraryPath -match "^http")) {
     $null = Get-Item $metadataDbPath -ErrorAction SilentlyContinue

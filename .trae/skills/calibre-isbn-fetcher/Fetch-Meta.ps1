@@ -28,11 +28,6 @@ function Write-StructuredResult($value) {
 }
 
 $workspaceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
-$configPath = Join-Path $workspaceRoot 'calibre-config.json'
-if (-not (Test-Path $configPath)) { throw 'calibre-config.json not found in workspace root' }
-$config = Get-Content $configPath -Raw | ConvertFrom-Json
-$calibreRoot = $config.calibreRoot
-
 function Resolve-CalibrePath($root, $value) {
     if ([System.IO.Path]::IsPathRooted($value)) { return $value }
     return Join-Path $root $value
@@ -51,18 +46,66 @@ function Test-PathInWorkspace($workspacePath, $targetPath) {
     return $separator -eq '\' -or $separator -eq '/'
 }
 
-$cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
-if (-not (Test-PathInWorkspace $workspaceRoot $cliDir)) {
-    throw "安全风险提示：发现 Calibre CLI 不在当前项目 (Trae 沙箱) 目录内。请将 Calibre 便携版放置在项目内的一个文件夹中，否则会引发安全风险并被沙箱拦截执行。"
+function Load-CalibreConfigSelection($path) {
+    $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $calibreRoot = $config.calibreRoot
+    if ([string]::IsNullOrWhiteSpace($calibreRoot) -or -not (Test-Path -LiteralPath $calibreRoot)) {
+        throw "Invalid calibreRoot in $path"
+    }
+
+    $cliDir = Resolve-CalibrePath $calibreRoot $config.cliPathRel
+    if (-not (Test-PathInWorkspace $workspaceRoot $cliDir)) {
+        throw "CLI not in workspace for $path"
+    }
+    if (-not (Test-Path -LiteralPath $cliDir)) {
+        throw "CLI dir missing for $path"
+    }
+
+    $fetch = Join-Path $cliDir 'fetch-ebook-metadata.exe'
+    if (-not (Test-Path -LiteralPath $fetch)) {
+        throw "fetch-ebook-metadata.exe not found for $path"
+    }
+
+    return [pscustomobject]@{
+        config = $config
+        calibreRoot = $calibreRoot
+        cliDir = $cliDir
+        fetch = $fetch
+    }
 }
-$fetch = Join-Path $cliDir 'fetch-ebook-metadata.exe'
+
+$primaryConfigPath = Join-Path $workspaceRoot 'calibre-config.json'
+$localConfigPath = Join-Path $workspaceRoot 'calibre-config.local.json'
+
+$selection = $null
+if (Test-Path -LiteralPath $primaryConfigPath) {
+    try { $selection = Load-CalibreConfigSelection -path $primaryConfigPath } catch { }
+}
+if (-not $selection -and (Test-Path -LiteralPath $localConfigPath)) {
+    $selection = Load-CalibreConfigSelection -path $localConfigPath
+}
+if (-not $selection) {
+    throw 'calibre-config.json is invalid and no usable calibre-config.local.json was found.'
+}
+
+$calibreRoot = $selection.calibreRoot
+$cliDir = $selection.cliDir
+$fetch = $selection.fetch
 $env:CALIBRE_CONFIG_DIRECTORY = Join-Path $calibreRoot 'Calibre Settings'
 
 $tempDir = Join-Path $workspaceRoot '.trae/scripts/temp'
 if (-not (Test-Path $tempDir)) { New-Item -ItemType Directory -Path $tempDir | Out-Null }
 $tempOpf = Join-Path $tempDir "meta_$ISBN.opf"
 
-$fetchOutput = & $fetch -i "isbn:$ISBN" -o $tempOpf 2>&1
+$fetchOutputLines = @(& $fetch --isbn $ISBN --opf 2>&1)
+$fetchOutput = @($fetchOutputLines | ForEach-Object { $_.ToString() })
+$joined = $fetchOutput -join "`n"
+$xmlStart = $joined.IndexOf("<?xml")
+$xmlEnd = $joined.LastIndexOf("</package>")
+if ($xmlStart -ge 0 -and $xmlEnd -ge 0 -and $xmlEnd -gt $xmlStart) {
+    $xmlText = $joined.Substring($xmlStart, ($xmlEnd - $xmlStart) + "</package>".Length)
+    Set-Content -LiteralPath $tempOpf -Value $xmlText -Encoding UTF8
+}
 
 $data = [ordered]@{
     isbn = $ISBN
