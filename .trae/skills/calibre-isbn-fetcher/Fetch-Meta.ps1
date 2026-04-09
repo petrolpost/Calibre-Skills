@@ -47,7 +47,11 @@ function Test-PathInWorkspace($workspacePath, $targetPath) {
 }
 
 function Load-CalibreConfigSelection($path) {
-    $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    try {
+        $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    } catch {
+        throw "加载配置失败 $path：$($_.Exception.Message)"
+    }
     $calibreRoot = $config.calibreRoot
     if ([string]::IsNullOrWhiteSpace($calibreRoot) -or -not (Test-Path -LiteralPath $calibreRoot)) {
         throw "Invalid calibreRoot in $path"
@@ -79,12 +83,16 @@ $localConfigPath = Join-Path $workspaceRoot 'calibre-config.local.json'
 
 $selection = $null
 if (Test-Path -LiteralPath $primaryConfigPath) {
-    try { $selection = Load-CalibreConfigSelection -path $primaryConfigPath } catch { }
+    try { $selection = Load-CalibreConfigSelection -path $primaryConfigPath } catch { $primaryConfigError = $_.Exception.Message }
 }
 if (-not $selection -and (Test-Path -LiteralPath $localConfigPath)) {
-    $selection = Load-CalibreConfigSelection -path $localConfigPath
+    try { $selection = Load-CalibreConfigSelection -path $localConfigPath } catch { $localConfigError = $_.Exception.Message }
 }
 if (-not $selection) {
+    $details = @()
+    if ($primaryConfigError) { $details += "calibre-config.json：$primaryConfigError" }
+    if ($localConfigError) { $details += "calibre-config.local.json：$localConfigError" }
+    if ($details.Count -gt 0) { throw ("配置加载失败：`n- " + ($details -join "`n- ")) }
     throw 'calibre-config.json is invalid and no usable calibre-config.local.json was found.'
 }
 
